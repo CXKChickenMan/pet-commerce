@@ -1,0 +1,14 @@
+# 依赖包
+node_modules/
+
+# 环境变量（忽略所有真实配置，但放行模板文件）
+.env
+.env.*
+!.env.example
+
+# 微信支付证书
+certificate/
+
+# 日志与 Mac 系统文件
+logs/
+.DS_Store
