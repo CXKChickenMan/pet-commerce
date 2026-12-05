@@ -1,19 +1,18 @@
 const express = require('express')
-const { userLogin, testLogin, sendSmsCode, verifySmsCode, refresh, logout } = require('../controllers/authController')
+const { testLogin, sendSmsCode, verifySmsCode, refresh, logout, updateProfile, uploadAvatar } = require('../controllers/authController')
 const validate = require('../middleware/validate')
+const { authenticateToken } = require('../middleware/authenticateToken')
 const { smsRateLimiter, authRateLimiter } = require('../middleware/rateLimit')
 const {
-    userLoginSchema,
     sendSmsCodeSchema,
     verifySmsCodeSchema,
-    refreshTokenSchema
+    refreshTokenSchema,
+    updateProfileSchema,
+    uploadAvatarSchema
 } = require('../validators/authValidator')
 
 // 创建路由实例
 const router = express.Router()
-
-// 用户登录
-router.post('/login', authRateLimiter, validate(userLoginSchema), userLogin)
 
 // 发送手机短信验证码
 router.post('/sendSmsCode', smsRateLimiter, validate(sendSmsCodeSchema), sendSmsCode)
@@ -29,5 +28,11 @@ router.post('/logout', validate(refreshTokenSchema), logout)
 
 // 本地测试登录（跳过微信，直接拿真实 JWT）
 router.post('/test-login', testLogin)
+
+// 更新个人资料（昵称、头像）
+router.put('/profile', authenticateToken, validate(updateProfileSchema), updateProfile)
+
+// 上传个人头像图片
+router.post('/avatar', authenticateToken, validate(uploadAvatarSchema), uploadAvatar)
 
 module.exports = router

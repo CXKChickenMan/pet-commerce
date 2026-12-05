@@ -29,38 +29,51 @@ const decryptWechatResource = ({ ciphertext, associated_data = '', nonce }) => {
 }
 
 /**
- * 发起微信 JSAPI 预支付下单
+ * 将 Date 或时间字符串格式化为微信支付 v3 要求的 RFC 3339 格式
  */
-const createJsapiPayment = async ({ orderNo, totalAmountCents, description, openid, clientIp }) => {
-    if (!openid) {
-        throw new BizError(400, '当前账号未绑定微信，无法使用微信支付')
-    }
+const formatRfc3339 = (dateInput) => {
+    if (!dateInput) return undefined
+    const date = new Date(dateInput)
+    if (Number.isNaN(date.getTime())) return undefined
+    const pad = (n) => String(n).padStart(2, '0')
+    const offsetMin = -date.getTimezoneOffset()
+    const sign = offsetMin >= 0 ? '+' : '-'
+    const absMin = Math.abs(offsetMin)
+    const tz = `${sign}${pad(Math.floor(absMin / 60))}:${pad(absMin % 60)}`
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${tz}`
+}
 
+/**
+ * 发起微信 H5 支付下单（适用于手机外部浏览器，不依赖用户 openid）
+ */
+const createH5Payment = async ({ orderNo, totalAmountCents, description, clientIp, timeExpire }) => {
+    const rfcTimeExpire = formatRfc3339(timeExpire)
     const params = {
         appid: process.env.WECHAT_APPID,
         description: String(description || `订单 ${orderNo}`).slice(0, 127),
         out_trade_no: orderNo,
         notify_url: process.env.WECHAT_NOTIFY_URL,
+        ...(rfcTimeExpire ? { time_expire: rfcTimeExpire } : {}),
         amount: {
             total: totalAmountCents,
             currency: 'CNY'
         },
-        payer: {
-            openid
-        },
         scene_info: {
-            payer_client_ip: clientIp
+            payer_client_ip: clientIp,
+            h5_info: {
+                type: 'Wap'
+            }
         }
     }
 
     const wechatPay = getWechatPay()
-    const result = await wechatPay.transactions_jsapi(params)
+    const result = await wechatPay.transactions_h5(params)
 
     // 严禁把 SDK 的原始 errRaw（可能含商户签名请求头）返回给前端；同时拦截网络超时等无 status 仅返回 errRaw 的失败场景
-    const payParams = result?.data || result
-    const hasValidPayParams = payParams && typeof payParams === 'object' && !payParams.errRaw && !payParams.error && (payParams.package || payParams.prepay_id || payParams.paySign)
-    if (!result || (result.status && result.status >= 400) || result.error || result.errRaw || !hasValidPayParams) {
-        logger.error('微信预支付下单失败', {
+    const payData = result?.data || result
+    const h5Url = payData?.h5_url
+    if (!result || (result.status && result.status >= 400) || result.error || result.errRaw || !h5Url) {
+        logger.error('微信 H5 预支付下单失败', {
             orderNo,
             status: result?.status,
             message: result?.message || result?.error?.message
@@ -70,7 +83,7 @@ const createJsapiPayment = async ({ orderNo, totalAmountCents, description, open
 
     return {
         order_no: orderNo,
-        payParams
+        h5_url: h5Url
     }
 }
 
@@ -109,6 +122,6 @@ const verifyAndDecryptCallback = async (req) => {
 }
 
 module.exports = {
-    createJsapiPayment,
+    createH5Payment,
     verifyAndDecryptCallback
 }

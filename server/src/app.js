@@ -34,8 +34,9 @@ app.use(
   })
 )
 
-// 获取请求体中间件
+// 获取请求体中间件（允许上传 2MB 头像 Base64）
 app.use(express.json({
+    limit: '4mb',
     verify: (req,res,buf) => {
         req.rawBody = buf
     }

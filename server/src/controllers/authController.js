@@ -1,13 +1,12 @@
+const fs = require('fs/promises')
+const path = require('path')
 const crypto = require('crypto')
 const pool = require('../config/db')
 const redis = require('../config/redis')
-const axios = require('axios')
 const jwt = require('jsonwebtoken')
 const SMS = require('@alicloud/sms-sdk')
 const {encryptPhoneNumber,decryptPhoneNumber,hashPhoneNumber} = require('../utils/phonenumber')
 const { success, fail } = require('../utils/response')
-const BizError = require('../utils/BizError')
-const logger = require('../utils/logger')
 
 const ACCESS_TOKEN_EXPIRES_IN = '15m'
 const REFRESH_TOKEN_EXPIRES_IN = '7d'
@@ -40,142 +39,7 @@ const getTodayString = () => {
     return `${y}${m}${d}`
 }
 
-// 获取用户openid
-const getOpenId = async (loginCode,appid,secret) => {
-    const url = 'https://api.weixin.qq.com/sns/jscode2session'
-    const wxRes = await axios.get(url,{
-        params:{
-            appid,
-            secret,
-            js_code:loginCode,
-            grant_type:'authorization_code'
-        },
-        timeout: 5000
-    })
-    const openid = wxRes.data.openid
-    if(!openid){
-        throw new BizError(400, wxRes.data.errmsg || "获取 openid 失败")
-    }
-    return openid
-}
-
-// 获取access_token
-const accessToken = async (appid,secret) => {
-    const url = 'https://api.weixin.qq.com/cgi-bin/token'
-    const accessTokenRes = await axios.get(url,{
-        params:{
-            appid,
-            secret,
-            grant_type:'client_credential'
-        },
-        timeout: 5000
-    })
-    // 
-    const { access_token, expires_in } = accessTokenRes.data
-    if(!access_token){
-        throw new BizError(500, "获取 access_token 失败")
-    }
-    return access_token
-}
-
-// 获取用户手机号
-const getPhoneNumber = async (phoneCode,appid,openid,secret) => {
-    if(!phoneCode){
-        throw new BizError(400, "缺少 phoneCode 参数")
-    }
-    // 获取access_token和有效凭证
-    const access_token = await accessToken(appid,secret)
-
-    // 获取手机号
-    const getPhoneNumberUrl = 'https://api.weixin.qq.com/wxa/business/getuserphonenumber'
-    const phoneNumberRes = await axios({
-        method:'POST',
-        url: getPhoneNumberUrl,
-        params:{
-            access_token
-        },
-        data:{
-            code:phoneCode,
-            openid
-        },
-        timeout: 5000
-    })
-    const phoneNumber = phoneNumberRes.data.phone_info?.phoneNumber
-    // 获取手机号失败
-    if(!phoneNumber){
-        throw new BizError(400, phoneNumberRes.data.errmsg || '获取手机号失败')
-    }
-    return phoneNumber
-}
-
-// 用户登录接口
-const userLogin = async (req, res) => {
-    const { loginCode, phoneCode } = req.body || {}
-    const appid = process.env.WX_APPID
-    const secret = process.env.WX_SECRET
-    if (!loginCode) {
-        return fail(res, 400, '缺少 loginCode 参数')
-    }
-    if (!appid || !secret) {
-        return fail(res, 500, '服务端微信配置缺失')
-    }
-
-    // 获取用户 openid
-    const openid = await getOpenId(loginCode,appid,secret)
-
-    // 根据 openid 查询数据库判断用户是否已创建
-    const [rows] = await pool.query('SELECT * FROM users WHERE openid = ?', [openid])
-    let userInfo = rows[0]
-
-    // 判断是否为新用户
-    if(rows.length > 0){
-        console.log('老用户登录')
-    }else{
-        // 新用户登录需要获取手机号
-        const phoneNumber = await getPhoneNumber(phoneCode,appid,openid,secret)
-        const phoneHash = hashPhoneNumber(phoneNumber)
-
-        // 先按 phone_hash 查重：若此前通过短信注册过（openid 为空），则合并绑定 openid，避免重复建号
-        const [phoneRows] = await pool.query('SELECT * FROM users WHERE phone_hash = ?', [phoneHash])
-        if (phoneRows.length > 0) {
-            userInfo = phoneRows[0]
-            if (userInfo.openid && userInfo.openid !== openid) {
-                return fail(res, 409, '该手机号已绑定其他微信账号')
-            }
-            await pool.query('UPDATE users SET openid = ? WHERE user_id = ?', [openid, userInfo.user_id])
-            userInfo.openid = openid
-        } else {
-            // 数据库创建新用户信息（phone 存 AES 密文，phone_hash 存固定指纹）
-            await pool.query(
-                'INSERT INTO users (openid, phone, phone_hash) VALUES (?, ?, ?)',
-                [openid, encryptPhoneNumber(phoneNumber), phoneHash]
-            )
-            const [newUserInfo] = await pool.query('SELECT * FROM users WHERE phone_hash = ?', [phoneHash])
-            userInfo = newUserInfo[0]
-        }
-    }
-
-    // 签发双 Token
-    const { accessToken, refreshToken } = await issueTokens(userInfo.user_id)
-
-    return success(
-        res,
-        {
-            user: {
-                user_id: userInfo.user_id,
-                username: userInfo.nickname,
-                avatar: userInfo.avatar,
-                openid: userInfo.openid,
-                phone: decryptPhoneNumber(userInfo.phone)
-            },
-            accessToken,
-            refreshToken
-        },
-        '登录成功'
-    )
-}
-
-// 仅本地开发测试用：跳过微信，直接用数据库里的测试用户签发真实 JWT
+// 仅本地开发测试用：直接用数据库里的测试用户签发真实 JWT
 const testLogin = async (req, res) => {
     if (process.env.NODE_ENV === 'production') {
         return fail(res, 403, '生产环境禁止使用测试登录')
@@ -196,7 +60,10 @@ const testLogin = async (req, res) => {
             accessToken,
             refreshToken,
             user: {
-                ...userInfo,
+                user_id: userInfo.user_id,
+                username: userInfo.nickname,
+                nickname: userInfo.nickname,
+                avatar: userInfo.avatar,
                 phone: decryptPhoneNumber(userInfo.phone)
             }
         },
@@ -315,18 +182,24 @@ const verifySmsCode = async (req, res, next) => {
             return fail(res, 400, `验证码错误，还剩 ${5 - failCount} 次机会`)
         }
 
-        // 3. 验证通过后立即作废，防止重复使用
-        await redis.del(codeKey, failKey)
+        // 3. 验证通过后原子删除验证码（单独统计 codeKey 删行数量，防止并发请求重复消费）
+        const deletedCount = await redis.del(codeKey)
+        await redis.del(failKey)
+        if (deletedCount !== 1) {
+            return fail(res, 400, '验证码已失效，请重新获取')
+        }
 
-        // 判断新老用户（统一按 phone_hash 查重，与微信登录共享同一账号）
+        // 判断新老用户（按 phone_hash 查重）
         const phoneHash = hashPhoneNumber(phoneStr)
         const [rows] = await pool.query('SELECT * FROM users WHERE phone_hash = ?', [phoneHash])
         let userInfo = rows[0]
 
         if (!userInfo) {
+            const defaultNickname = `铲屎官${phoneStr.slice(-4)}`
+            const defaultAvatar = '/images/default-avatar.png'
             await pool.query(
-                'INSERT INTO users (openid, phone, phone_hash) VALUES (?, ?, ?)',
-                ['', encryptPhoneNumber(phoneStr), phoneHash]
+                'INSERT INTO users (nickname, avatar, phone, phone_hash) VALUES (?, ?, ?, ?)',
+                [defaultNickname, defaultAvatar, encryptPhoneNumber(phoneStr), phoneHash]
             )
             const [newRows] = await pool.query('SELECT * FROM users WHERE phone_hash = ?', [phoneHash])
             userInfo = newRows[0]
@@ -341,8 +214,8 @@ const verifySmsCode = async (req, res, next) => {
                 user: {
                     user_id: userInfo.user_id,
                     username: userInfo.nickname,
+                    nickname: userInfo.nickname,
                     avatar: userInfo.avatar,
-                    openid: userInfo.openid,
                     phone: decryptPhoneNumber(userInfo.phone)
                 },
                 accessToken,
@@ -403,11 +276,104 @@ const logout = async (req, res) => {
     return success(res, null, '退出登录成功')
 }
 
+// 更新当前登录用户昵称和头像
+const updateProfile = async (req, res) => {
+    const userId = req.user.user_id
+    const { nickname, avatar } = req.body || {}
+
+    const fields = []
+    const params = []
+    if (nickname !== undefined) {
+        fields.push('nickname = ?')
+        params.push(nickname)
+    }
+    if (avatar !== undefined) {
+        fields.push('avatar = ?')
+        params.push(avatar)
+    }
+
+    params.push(userId)
+    await pool.query(`UPDATE users SET ${fields.join(', ')} WHERE user_id = ?`, params)
+
+    const [rows] = await pool.query('SELECT * FROM users WHERE user_id = ?', [userId])
+    const userInfo = rows[0]
+    if (!userInfo) {
+        return fail(res, 404, '用户不存在')
+    }
+
+    return success(
+        res,
+        {
+            user: {
+                user_id: userInfo.user_id,
+                username: userInfo.nickname,
+                nickname: userInfo.nickname,
+                avatar: userInfo.avatar,
+                phone: decryptPhoneNumber(userInfo.phone)
+            }
+        },
+        '修改资料成功'
+    )
+}
+
+/**
+ * 通过文件头魔数（Magic Bytes）识别真实图片格式，防止伪造扩展名或非图片内容上传
+ */
+const detectImageExtension = (buffer) => {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null
+    if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+        return 'png'
+    }
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+        return 'jpg'
+    }
+    const header6 = buffer.subarray(0, 6).toString('ascii')
+    if (header6 === 'GIF87a' || header6 === 'GIF89a') {
+        return 'gif'
+    }
+    if (
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+        return 'webp'
+    }
+    return null
+}
+
+// 上传用户头像图片（Base64 DataURL 写入静态目录并返回可访问 URL）
+const uploadAvatar = async (req, res) => {
+    const userId = req.user.user_id
+    const { dataUrl } = req.body || {}
+
+    const match = String(dataUrl).match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/)
+    if (!match) {
+        return fail(res, 400, '仅支持 PNG/JPG/WEBP/GIF 图片格式')
+    }
+
+    const buffer = Buffer.from(match[2], 'base64')
+    if (!buffer.length || buffer.length > 2 * 1024 * 1024) {
+        return fail(res, 400, '头像图片大小不能超过 2MB')
+    }
+
+    const realExt = detectImageExtension(buffer)
+    if (!realExt) {
+        return fail(res, 400, '文件内容不是有效的 PNG/JPG/WEBP/GIF 图片')
+    }
+
+    const avatarsDir = path.join(__dirname, '../../public/images/avatars')
+    await fs.mkdir(avatarsDir, { recursive: true })
+    const filename = `avatar_${userId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${realExt}`
+    await fs.writeFile(path.join(avatarsDir, filename), buffer)
+
+    return success(res, { url: `/images/avatars/${filename}` }, '上传成功')
+}
+
 module.exports = {
-    userLogin,
     testLogin,
     sendSmsCode,
     verifySmsCode,
     refresh,
-    logout
+    logout,
+    updateProfile,
+    uploadAvatar
 }

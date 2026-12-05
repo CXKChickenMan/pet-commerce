@@ -7,10 +7,10 @@ const getImages = async (folderName) =>{
     const filterImages = files.filter(img =>{
         return ['.jpg','.png','.jpeg'].includes(path.extname(img).toLowerCase())
     })
-    // 返回前端请求路径
+    // 返回前端相对请求路径
     return filterImages.map(file => {
         return {
-            url: `${process.env.SERVER_URL}/images/${folderName}/${file}`,
+            url: `/images/${folderName}/${file}`,
             title: path.parse(file).name
         }
     })

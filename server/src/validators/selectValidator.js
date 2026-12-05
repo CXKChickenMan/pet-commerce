@@ -3,12 +3,12 @@ const Joi = require('joi')
 // 按分类获取商品列表校验
 const getProductsSchema = {
     query: Joi.object({
-        category_id: Joi.number().integer().min(1).required().messages({
-            'any.required': '缺少 category_id 参数',
+        category_id: Joi.number().integer().min(1).optional().messages({
             'number.base': 'category_id 必须为正整数',
             'number.integer': 'category_id 必须为正整数',
             'number.min': 'category_id 必须为正整数'
         }),
+        keyword: Joi.string().trim().max(50).allow('').optional(),
         page: Joi.number().integer().min(1).default(1),
         pageSize: Joi.number().integer().min(1).max(50).default(10)
     })

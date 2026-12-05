@@ -1,5 +1,5 @@
 const pool = require('../config/db')
-const { createJsapiPayment, verifyAndDecryptCallback } = require('../services/wechatPayService')
+const { createH5Payment, verifyAndDecryptCallback } = require('../services/wechatPayService')
 const { success, fail } = require('../utils/response')
 const BizError = require('../utils/BizError')
 const logger = require('../utils/logger')
@@ -73,7 +73,7 @@ const markOrderPaid = async ({ orderNo, transactionId, paidAmountCents }) => {
 }
 
 /**
- * 1. 发起微信 JSAPI 预支付（POST /payment/create）
+ * 1. 发起微信 H5 支付（POST /payment/create）
  * 只接收 { order_no }，金额一律以数据库 orders 表为准
  */
 const createPayment = async (req, res) => {
@@ -102,16 +102,13 @@ const createPayment = async (req, res) => {
         return fail(res, 400, '订单金额异常')
     }
 
-    // ③ 从数据库查当前登录用户的 openid（绝不信任前端传来的 openId）
-    const [userRows] = await pool.query('SELECT openid FROM users WHERE user_id = ?', [userId])
-    const openid = userRows[0]?.openid || ''
-
-    const payResult = await createJsapiPayment({
+    // ③ 发起微信 H5 下单（传入订单截止时间 time_expire，避免超时后微信侧仍可付款）
+    const payResult = await createH5Payment({
         orderNo: order.order_no,
         totalAmountCents,
         description: `溜溜爪商城订单 ${order.order_no}`,
-        openid,
-        clientIp: getClientIp(req)
+        clientIp: getClientIp(req),
+        timeExpire: order.expires_at
     })
 
     return success(res, payResult, '预支付创建成功')
@@ -123,18 +120,27 @@ const createPayment = async (req, res) => {
  */
 const paymentCallback = async (req, res) => {
     try {
+        // ① 先校验微信签名 + AEAD_AES_256_GCM 解密（未验签前绝不信任未认证的 event_type）
+        const decryptedData = await verifyAndDecryptCallback(req)
         const { event_type } = req.body || {}
 
-        // 非支付成功事件直接按微信规范回复 SUCCESS，避免微信重复推送
+        // 非支付成功事件在验签通过后回复 SUCCESS，避免微信重复推送
         if (event_type && event_type !== 'TRANSACTION.SUCCESS') {
             return res.status(200).json({ code: 'SUCCESS', message: '成功' })
         }
 
-        // ① 校验微信签名 + AEAD_AES_256_GCM 解密（带 final 认证）
-        const decryptedData = await verifyAndDecryptCallback(req)
-        const { out_trade_no, transaction_id, trade_state, amount } = decryptedData
+        const { out_trade_no, transaction_id, trade_state, amount, appid, mchid } = decryptedData
 
-        // ② 仅当交易状态为 SUCCESS 时更新本地订单
+        // ② 核对回调归属的 AppID 与商户号
+        if (
+            (appid && process.env.WECHAT_APPID && appid !== process.env.WECHAT_APPID) ||
+            (mchid && process.env.WECHAT_MCHID && mchid !== process.env.WECHAT_MCHID)
+        ) {
+            logger.error('微信支付回调归属信息不匹配', { out_trade_no, appid, mchid })
+            return res.status(400).json({ code: 'FAIL', message: '商户号或 AppID 不匹配' })
+        }
+
+        // ③ 仅当交易状态为 SUCCESS 时更新本地订单
         if (trade_state === 'SUCCESS') {
             await markOrderPaid({
                 orderNo: out_trade_no,

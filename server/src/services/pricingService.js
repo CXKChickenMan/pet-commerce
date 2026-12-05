@@ -1,6 +1,32 @@
 const BizError = require('../utils/BizError')
 
 /**
+ * 将十进制数或字符串按固定小数位转为整数 BigInt，消除二进制浮点舍入误差
+ */
+const toScaledBigInt = (val, scale) => {
+    const str = String(val ?? '0').trim()
+    const match = str.match(/^(-)?(\d+)(?:\.(\d+))?$/)
+    if (!match) return 0n
+    const sign = match[1] ? -1n : 1n
+    const intPart = match[2]
+    const fracPart = (match[3] || '').padEnd(scale, '0').slice(0, scale)
+    return sign * BigInt(intPart + fracPart)
+}
+
+/**
+ * 精确计算基础单价与多个倍率的十进制半入四舍五入整数分值
+ */
+const calculateSpecUnitPriceCents = (basePrice, multiples = []) => {
+    let numerator = toScaledBigInt(basePrice, 2)
+    let denominator = 1n
+    for (const m of multiples) {
+        numerator *= toScaledBigInt(m ?? 1, 2)
+        denominator *= 100n
+    }
+    return Number((numerator * 2n + denominator) / (2n * denominator))
+}
+
+/**
  * 规范化规格 ID 输入：支持数组 [4, 2] 或逗号字符串 '4,2'，去重并转为正整数数组
  */
 const normalizeSpecIds = (rawSpecIds) => {
@@ -87,12 +113,11 @@ const calculateItemPrice = async (conn, productId, rawSpecIds = []) => {
     // 按 attr_id ASC, id ASC 固定排序，保证 spec_ids 和 spec 文本唯一一致
     selectedRows.sort((a, b) => (a.attr_id - b.attr_id) || (a.id - b.id))
 
-    // 5. 先合并所有规格倍率，最后统一四舍五入为整数“分”，避免多次中间舍入误差
-    let totalMultiple = 1
-    for (const row of selectedRows) {
-        totalMultiple *= Number(row.multiple || 1)
-    }
-    const unitPriceCents = Math.round(Number(product.price) * 100 * totalMultiple)
+    // 5. 使用整数 BigInt 精确计算所有规格倍率乘积并做十进制四舍五入（如 0.29 * 1.50 = 0.44）
+    const unitPriceCents = calculateSpecUnitPriceCents(
+        product.price,
+        selectedRows.map((row) => row.multiple ?? 1)
+    )
 
     return {
         product,
@@ -105,5 +130,6 @@ const calculateItemPrice = async (conn, productId, rawSpecIds = []) => {
 
 module.exports = {
     calculateItemPrice,
+    calculateSpecUnitPriceCents,
     normalizeSpecIds
 }

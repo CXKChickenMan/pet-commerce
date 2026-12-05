@@ -147,12 +147,15 @@ const createOrder = async (req, res) => {
             )
         }
 
-        // ⑥ 若为购物车下单，删除已结算的购物车记录
+        // ⑥ 若为购物车下单，原子删除已结算的购物车记录并校验删行数量，防止并发重复建单
         if (uniqueCartIds.length > 0) {
-            await conn.query(
+            const [deleteRes] = await conn.query(
                 'DELETE FROM cart WHERE user_id = ? AND cart_id IN (?)',
                 [userId, uniqueCartIds]
             )
+            if (deleteRes.affectedRows !== uniqueCartIds.length) {
+                throw new BizError(409, '部分购物车商品已结算或被修改，请刷新后重试')
+            }
         }
 
         await conn.commit()

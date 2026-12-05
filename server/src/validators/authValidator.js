@@ -1,16 +1,5 @@
 const Joi = require('joi')
 
-// 微信小程序登录校验
-const userLoginSchema = {
-    body: Joi.object({
-        loginCode: Joi.string().trim().required().messages({
-            'any.required': '缺少 loginCode 参数',
-            'string.empty': '缺少 loginCode 参数'
-        }),
-        phoneCode: Joi.string().trim().allow('').optional()
-    })
-}
-
 // 发送手机短信验证码校验
 const sendSmsCodeSchema = {
     body: Joi.object({
@@ -48,9 +37,42 @@ const refreshTokenSchema = {
     })
 }
 
+// 更新用户资料（昵称 / 头像）校验
+const updateProfileSchema = {
+    body: Joi.object({
+        nickname: Joi.string().trim().min(1).max(30).optional().messages({
+            'string.empty': '昵称不能为空',
+            'string.max': '昵称不能超过 30 个字符'
+        }),
+        avatar: Joi.string().trim().min(1).max(255).optional().messages({
+            'string.empty': '头像地址不能为空',
+            'string.max': '头像地址长度不能超过 255 个字符'
+        })
+    })
+        .min(1)
+        .messages({
+            'object.min': '请至少提供昵称或头像中的一项'
+        })
+}
+
+// 上传头像校验（限制常见图片 Base64 DataURL）
+const uploadAvatarSchema = {
+    body: Joi.object({
+        dataUrl: Joi.string()
+            .pattern(/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/)
+            .required()
+            .messages({
+                'any.required': '请提供有效的图片数据',
+                'string.empty': '请提供有效的图片数据',
+                'string.pattern.base': '仅支持 PNG/JPG/WEBP/GIF 图片格式'
+            })
+    })
+}
+
 module.exports = {
-    userLoginSchema,
     sendSmsCodeSchema,
     verifySmsCodeSchema,
-    refreshTokenSchema
+    refreshTokenSchema,
+    updateProfileSchema,
+    uploadAvatarSchema
 }

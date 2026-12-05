@@ -13,20 +13,34 @@ const getCategories = async (req, res) => {
     return success(res, { category: categories }, '获取商品分类成功')
 }
 
-// 根据商品分类获取商品列表接口（支持分页）
+// 根据商品分类或搜索关键词获取商品列表接口（支持分页）
 const getProducts = async (req,res) => {
-    const category_id = Number(req.query.category_id)
+    const category_id = req.query.category_id ? Number(req.query.category_id) : 0
+    const keyword = req.query.keyword ? String(req.query.keyword).trim() : ''
     const page = Number(req.query.page) || 1
     const pageSize = Number(req.query.pageSize) || 10
     const offset = (page - 1) * pageSize
 
+    const whereConditions = []
+    const queryParams = []
+
+    if (keyword) {
+        whereConditions.push('(name LIKE ? OR `desc` LIKE ?)')
+        queryParams.push(`%${keyword}%`, `%${keyword}%`)
+    } else if (category_id > 0) {
+        whereConditions.push('category_id = ?')
+        queryParams.push(category_id)
+    }
+
+    const whereClause = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : ''
+
     const [[{ total }]] = await pool.query(
-        'SELECT COUNT(*) AS total FROM products WHERE category_id = ?',
-        [category_id]
+        `SELECT COUNT(*) AS total FROM products ${whereClause}`,
+        queryParams
     )
     const [rows] = await pool.query(
-        'SELECT * FROM products WHERE category_id = ? ORDER BY id ASC LIMIT ? OFFSET ?',
-        [category_id, pageSize, offset]
+        `SELECT * FROM products ${whereClause} ORDER BY id ASC LIMIT ? OFFSET ?`,
+        [...queryParams, pageSize, offset]
     )
 
     return success(
