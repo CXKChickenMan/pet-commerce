@@ -60,13 +60,7 @@ const testLogin = async (req, res) => {
         {
             accessToken,
             refreshToken,
-            user: {
-                user_id: userInfo.user_id,
-                username: userInfo.nickname,
-                nickname: userInfo.nickname,
-                avatar: userInfo.avatar,
-                phone: decryptPhoneNumber(userInfo.phone)
-            }
+            user: buildUserPayload(userInfo)
         },
         '测试登录成功'
     )
@@ -184,13 +178,14 @@ const verifyAndConsumeSmsCode = async (phoneStr, codeStr) => {
     return null
 }
 
-// 统一构造返回给前端的用户对象（隐藏密码哈希和加密手机号等内部字段）
+// 统一构造返回给前端的用户对象（隐藏密码哈希和加密手机号，仅告知是否已设密码）
 const buildUserPayload = (userInfo) => ({
     user_id: userInfo.user_id,
     username: userInfo.nickname,
     nickname: userInfo.nickname,
     avatar: userInfo.avatar,
-    phone: decryptPhoneNumber(userInfo.phone)
+    phone: decryptPhoneNumber(userInfo.phone),
+    hasPassword: Boolean(userInfo.password_hash)
 })
 
 // 校验手机短信验证码并登录
@@ -280,6 +275,7 @@ const register = async (req, res, next) => {
                 passwordHash,
                 userInfo.user_id
             ])
+            userInfo.password_hash = passwordHash
         }
 
         const { accessToken, refreshToken } = await issueTokens(userInfo.user_id)
@@ -415,13 +411,7 @@ const updateProfile = async (req, res) => {
     return success(
         res,
         {
-            user: {
-                user_id: userInfo.user_id,
-                username: userInfo.nickname,
-                nickname: userInfo.nickname,
-                avatar: userInfo.avatar,
-                phone: decryptPhoneNumber(userInfo.phone)
-            }
+            user: buildUserPayload(userInfo)
         },
         '修改资料成功'
     )
@@ -479,12 +469,58 @@ const uploadAvatar = async (req, res) => {
     return success(res, { url: `/images/avatars/${filename}` }, '上传成功')
 }
 
+// 已登录用户设置或修改登录密码（首次直接设置；已有密码时必须校验原密码）
+const setPassword = async (req, res, next) => {
+    try {
+        const userId = req.user.user_id
+        const { oldPassword, password, confirmPassword } = req.body || {}
+        const pwdStr = String(password || '')
+
+        if (pwdStr !== String(confirmPassword || '')) {
+            return fail(res, 400, '两次输入的密码不一致')
+        }
+
+        // 先查当前用户是否已设置过密码
+        const [rows] = await pool.query('SELECT password_hash FROM users WHERE user_id = ?', [userId])
+        const userInfo = rows[0]
+        if (!userInfo) {
+            return fail(res, 404, '用户不存在')
+        }
+
+        const hadPassword = Boolean(userInfo.password_hash)
+        if (hadPassword) {
+            if (!oldPassword) {
+                return fail(res, 400, '请输入原密码')
+            }
+            const isOldValid = await verifyPassword(String(oldPassword), userInfo.password_hash)
+            if (!isOldValid) {
+                return fail(res, 400, '原密码错误')
+            }
+        }
+
+        const passwordHash = await hashPassword(pwdStr)
+        await pool.query('UPDATE users SET password_hash = ? WHERE user_id = ?', [
+            passwordHash,
+            userId
+        ])
+
+        return success(
+            res,
+            { hasPassword: true },
+            hadPassword ? '登录密码修改成功' : '登录密码设置成功'
+        )
+    } catch (error) {
+        next(error)
+    }
+}
+
 module.exports = {
     testLogin,
     sendSmsCode,
     verifySmsCode,
     register,
     passwordLogin,
+    setPassword,
     refresh,
     logout,
     updateProfile,

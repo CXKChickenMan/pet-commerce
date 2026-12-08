@@ -82,7 +82,7 @@ UNLOCK TABLES;
 
 LOCK TABLES `users` WRITE;
 /*!40000 ALTER TABLE `users` DISABLE KEYS */;
-INSERT INTO `users` VALUES (1,'爱猫的小明','/images/default-avatar.png','690edffcbb22ec44481af16e6c4b02b6:13d1f1c9a318a772706f486f53f33097','4ceb9e48c3b7cee2e70abe18b614b87ed4c0749f879a49edb09e8c89d01dd598'),(2,'铲屎官小红','/images/default-avatar.png','858e86f85446290dc6af4217bcac3693:18d8a7118bc5a93fea918f4efec9894b','602deb9307e4501d17f9664f209ef39e5642f429bfccae9e71c6857cda3fc4e7');
+INSERT INTO `users` VALUES (1,'爱猫的小明','/images/default-avatar.png','690edffcbb22ec44481af16e6c4b02b6:13d1f1c9a318a772706f486f53f33097','4ceb9e48c3b7cee2e70abe18b614b87ed4c0749f879a49edb09e8c89d01dd598',NULL),(2,'铲屎官小红','/images/default-avatar.png','858e86f85446290dc6af4217bcac3693:18d8a7118bc5a93fea918f4efec9894b','602deb9307e4501d17f9664f209ef39e5642f429bfccae9e71c6857cda3fc4e7',NULL);
 /*!40000 ALTER TABLE `users` ENABLE KEYS */;
 UNLOCK TABLES;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;

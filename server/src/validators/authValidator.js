@@ -108,11 +108,33 @@ const passwordLoginSchema = {
     })
 }
 
+// 已登录用户设置/修改登录密码校验（需两次输入一致；已有密码时需额外提供原密码）
+const setPasswordSchema = {
+    body: Joi.object({
+        oldPassword: Joi.string().min(6).max(20).allow('').optional().messages({
+            'string.min': '原密码长度不能少于 6 位',
+            'string.max': '原密码长度不能超过 20 位'
+        }),
+        password: Joi.string().min(6).max(20).required().messages({
+            'any.required': '请输入密码',
+            'string.empty': '请输入密码',
+            'string.min': '密码长度不能少于 6 位',
+            'string.max': '密码长度不能超过 20 位'
+        }),
+        confirmPassword: Joi.string().valid(Joi.ref('password')).required().messages({
+            'any.required': '请再次确认密码',
+            'string.empty': '请再次确认密码',
+            'any.only': '两次输入的密码不一致'
+        })
+    })
+}
+
 module.exports = {
     sendSmsCodeSchema,
     verifySmsCodeSchema,
     registerSchema,
     passwordLoginSchema,
+    setPasswordSchema,
     refreshTokenSchema,
     updateProfileSchema,
     uploadAvatarSchema

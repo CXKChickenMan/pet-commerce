@@ -112,6 +112,7 @@ npm start
 | | `POST /auth/refresh` | 否 | 使用 `refreshToken` 换取新的 `accessToken` |
 | | `POST /auth/logout` | 否 | 吊销 Redis 中的 `refreshToken` |
 | | `PUT /auth/profile` | 是 | 更新当前用户昵称与头像地址 |
+| | `PUT /auth/password` | 是 | 已登录用户设置或修改登录密码（两次输入一致性校验） |
 | | `POST /auth/avatar` | 是 | 上传用户头像（Base64 DataURL + Magic Bytes 校验） |
 | **首页** | `GET /home/banner` | 否 | 获取首页轮播图（Redis 缓存） |
 | | `GET /home/part` | 否 | 获取首页分区图（Redis 缓存） |

@@ -1,5 +1,5 @@
 const express = require('express')
-const { testLogin, sendSmsCode, verifySmsCode, register, passwordLogin, refresh, logout, updateProfile, uploadAvatar } = require('../controllers/authController')
+const { testLogin, sendSmsCode, verifySmsCode, register, passwordLogin, setPassword, refresh, logout, updateProfile, uploadAvatar } = require('../controllers/authController')
 const validate = require('../middleware/validate')
 const { authenticateToken } = require('../middleware/authenticateToken')
 const { smsRateLimiter, authRateLimiter } = require('../middleware/rateLimit')
@@ -8,6 +8,7 @@ const {
     verifySmsCodeSchema,
     registerSchema,
     passwordLoginSchema,
+    setPasswordSchema,
     refreshTokenSchema,
     updateProfileSchema,
     uploadAvatarSchema
@@ -39,6 +40,9 @@ router.post('/test-login', testLogin)
 
 // 更新个人资料（昵称、头像）
 router.put('/profile', authenticateToken, validate(updateProfileSchema), updateProfile)
+
+// 已登录用户设置/修改登录密码
+router.put('/password', authenticateToken, validate(setPasswordSchema), setPassword)
 
 // 上传个人头像图片
 router.post('/avatar', authenticateToken, validate(uploadAvatarSchema), uploadAvatar)
