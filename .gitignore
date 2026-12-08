@@ -1,14 +1,16 @@
-# 依赖包
+# 依赖包与构建产物
 node_modules/
+dist/
 
 # 环境变量（忽略所有真实配置，放行模板文件）
 .env
 .env.*
 !.env.example
 
-# 微信支付证书与日志
+# 微信支付证书、日志与用户上传头像
 certificate/
 logs/
+server/public/images/avatars/
 
 # 本地规划笔记（不提交到远程仓库）
 plan.md

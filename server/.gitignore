@@ -9,6 +9,7 @@ node_modules/
 # 微信支付证书
 certificate/
 
-# 日志与 Mac 系统文件
+# 日志、用户上传头像与 Mac 系统文件
 logs/
+public/images/avatars/
 .DS_Store
