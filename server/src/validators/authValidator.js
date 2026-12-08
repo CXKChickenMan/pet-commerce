@@ -69,9 +69,50 @@ const uploadAvatarSchema = {
     })
 }
 
+// 手机号 + 短信验证码注册/设置密码校验
+const registerSchema = {
+    body: Joi.object({
+        phone: Joi.string().trim().pattern(/^1[3-9]\d{9}$/).required().messages({
+            'any.required': '请输入正确的手机号',
+            'string.empty': '请输入正确的手机号',
+            'string.pattern.base': '请输入正确的手机号'
+        }),
+        code: Joi.string().trim().length(6).required().messages({
+            'any.required': '请输入 6 位验证码',
+            'string.empty': '请输入 6 位验证码',
+            'string.length': '验证码必须为 6 位'
+        }),
+        password: Joi.string().min(6).max(20).required().messages({
+            'any.required': '请输入密码',
+            'string.empty': '请输入密码',
+            'string.min': '密码长度不能少于 6 位',
+            'string.max': '密码长度不能超过 20 位'
+        })
+    })
+}
+
+// 手机号 + 密码登录校验
+const passwordLoginSchema = {
+    body: Joi.object({
+        phone: Joi.string().trim().pattern(/^1[3-9]\d{9}$/).required().messages({
+            'any.required': '请输入正确的手机号',
+            'string.empty': '请输入正确的手机号',
+            'string.pattern.base': '请输入正确的手机号'
+        }),
+        password: Joi.string().min(6).max(20).required().messages({
+            'any.required': '请输入密码',
+            'string.empty': '请输入密码',
+            'string.min': '密码长度不能少于 6 位',
+            'string.max': '密码长度不能超过 20 位'
+        })
+    })
+}
+
 module.exports = {
     sendSmsCodeSchema,
     verifySmsCodeSchema,
+    registerSchema,
+    passwordLoginSchema,
     refreshTokenSchema,
     updateProfileSchema,
     uploadAvatarSchema

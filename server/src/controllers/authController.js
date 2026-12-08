@@ -6,6 +6,7 @@ const redis = require('../config/redis')
 const jwt = require('jsonwebtoken')
 const SMS = require('@alicloud/sms-sdk')
 const {encryptPhoneNumber,decryptPhoneNumber,hashPhoneNumber} = require('../utils/phonenumber')
+const { hashPassword, verifyPassword } = require('../utils/password')
 const { success, fail } = require('../utils/response')
 
 const ACCESS_TOKEN_EXPIRES_IN = '15m'
@@ -149,6 +150,49 @@ const sendSmsCode = async (req, res, next) => {
     }
 }
 
+// 公共方法：校验并原子作废 Redis 短信验证码（返回错误信息，null 表示校验通过）
+const verifyAndConsumeSmsCode = async (phoneStr, codeStr) => {
+    const codeKey = `sms:code:${phoneStr}`
+    const failKey = `sms:fail:${phoneStr}`
+
+    // 1. 从 Redis 获取验证码
+    const savedCode = await redis.get(codeKey)
+    if (!savedCode) {
+        return '验证码已过期或未发送，请重新获取'
+    }
+
+    // 2. 校验验证码：连续输错 5 次立即作废
+    if (savedCode !== codeStr) {
+        const failCount = await redis.incr(failKey)
+        if (failCount === 1) {
+            await redis.expire(failKey, 300)
+        }
+        if (failCount >= 5) {
+            await redis.del(codeKey, failKey)
+            return '验证码连续输错 5 次已失效，请重新获取'
+        }
+        return `验证码错误，还剩 ${5 - failCount} 次机会`
+    }
+
+    // 3. 验证通过后原子删除验证码（单独统计 codeKey 删行数量，防止并发请求重复消费）
+    const deletedCount = await redis.del(codeKey)
+    await redis.del(failKey)
+    if (deletedCount !== 1) {
+        return '验证码已失效，请重新获取'
+    }
+
+    return null
+}
+
+// 统一构造返回给前端的用户对象（隐藏密码哈希和加密手机号等内部字段）
+const buildUserPayload = (userInfo) => ({
+    user_id: userInfo.user_id,
+    username: userInfo.nickname,
+    nickname: userInfo.nickname,
+    avatar: userInfo.avatar,
+    phone: decryptPhoneNumber(userInfo.phone)
+})
+
 // 校验手机短信验证码并登录
 const verifySmsCode = async (req, res, next) => {
     try {
@@ -160,33 +204,9 @@ const verifySmsCode = async (req, res, next) => {
             return fail(res, 400, '手机号和验证码不能为空')
         }
 
-        const codeKey = `sms:code:${phoneStr}`
-        const failKey = `sms:fail:${phoneStr}`
-
-        // 1. 从 Redis 获取验证码
-        const savedCode = await redis.get(codeKey)
-        if (!savedCode) {
-            return fail(res, 400, '验证码已过期或未发送，请重新获取')
-        }
-
-        // 2. 校验验证码：连续输错 5 次立即作废
-        if (savedCode !== codeStr) {
-            const failCount = await redis.incr(failKey)
-            if (failCount === 1) {
-                await redis.expire(failKey, 300)
-            }
-            if (failCount >= 5) {
-                await redis.del(codeKey, failKey)
-                return fail(res, 400, '验证码连续输错 5 次已失效，请重新获取')
-            }
-            return fail(res, 400, `验证码错误，还剩 ${5 - failCount} 次机会`)
-        }
-
-        // 3. 验证通过后原子删除验证码（单独统计 codeKey 删行数量，防止并发请求重复消费）
-        const deletedCount = await redis.del(codeKey)
-        await redis.del(failKey)
-        if (deletedCount !== 1) {
-            return fail(res, 400, '验证码已失效，请重新获取')
+        const smsErr = await verifyAndConsumeSmsCode(phoneStr, codeStr)
+        if (smsErr) {
+            return fail(res, 400, smsErr)
         }
 
         // 判断新老用户（按 phone_hash 查重）
@@ -211,13 +231,104 @@ const verifySmsCode = async (req, res, next) => {
         return success(
             res,
             {
-                user: {
-                    user_id: userInfo.user_id,
-                    username: userInfo.nickname,
-                    nickname: userInfo.nickname,
-                    avatar: userInfo.avatar,
-                    phone: decryptPhoneNumber(userInfo.phone)
-                },
+                user: buildUserPayload(userInfo),
+                accessToken,
+                refreshToken
+            },
+            '登录成功'
+        )
+    } catch (error) {
+        next(error)
+    }
+}
+
+// 手机号 + 短信验证码注册或设置/重置密码
+const register = async (req, res, next) => {
+    try {
+        const { phone, code, password } = req.body || {}
+        const phoneStr = String(phone || '').trim()
+        const codeStr = String(code || '').trim()
+        const pwdStr = String(password || '')
+
+        // 1. 先校验并作废短信验证码，确保手机号归本人所有
+        const smsErr = await verifyAndConsumeSmsCode(phoneStr, codeStr)
+        if (smsErr) {
+            return fail(res, 400, smsErr)
+        }
+
+        // 2. 对明文密码进行加盐哈希
+        const passwordHash = await hashPassword(pwdStr)
+        const phoneHash = hashPhoneNumber(phoneStr)
+        const [rows] = await pool.query('SELECT * FROM users WHERE phone_hash = ?', [phoneHash])
+        let userInfo = rows[0]
+        let isNewUser = false
+
+        if (!userInfo) {
+            // 新用户：创建账号并写入密码哈希
+            isNewUser = true
+            const defaultNickname = `铲屎官${phoneStr.slice(-4)}`
+            const defaultAvatar = '/images/default-avatar.png'
+            await pool.query(
+                'INSERT INTO users (nickname, avatar, phone, phone_hash, password_hash) VALUES (?, ?, ?, ?, ?)',
+                [defaultNickname, defaultAvatar, encryptPhoneNumber(phoneStr), phoneHash, passwordHash]
+            )
+            const [newRows] = await pool.query('SELECT * FROM users WHERE phone_hash = ?', [phoneHash])
+            userInfo = newRows[0]
+        } else {
+            // 已有用户：设置或重置登录密码
+            await pool.query('UPDATE users SET password_hash = ? WHERE user_id = ?', [
+                passwordHash,
+                userInfo.user_id
+            ])
+        }
+
+        const { accessToken, refreshToken } = await issueTokens(userInfo.user_id)
+
+        return success(
+            res,
+            {
+                user: buildUserPayload(userInfo),
+                accessToken,
+                refreshToken
+            },
+            isNewUser ? '注册成功' : '密码设置成功'
+        )
+    } catch (error) {
+        next(error)
+    }
+}
+
+// 手机号 + 密码登录
+const passwordLogin = async (req, res, next) => {
+    try {
+        const { phone, password } = req.body || {}
+        const phoneStr = String(phone || '').trim()
+        const pwdStr = String(password || '')
+
+        // 通过 phone_hash 查找用户记录
+        const phoneHash = hashPhoneNumber(phoneStr)
+        const [rows] = await pool.query('SELECT * FROM users WHERE phone_hash = ?', [phoneHash])
+        const userInfo = rows[0]
+
+        if (!userInfo) {
+            return fail(res, 400, '手机号或密码错误')
+        }
+        if (!userInfo.password_hash) {
+            return fail(res, 400, '该账号尚未设置密码，请先使用验证码登录或设置密码')
+        }
+
+        // 校验明文密码与加盐哈希是否匹配
+        const isValid = await verifyPassword(pwdStr, userInfo.password_hash)
+        if (!isValid) {
+            return fail(res, 400, '手机号或密码错误')
+        }
+
+        const { accessToken, refreshToken } = await issueTokens(userInfo.user_id)
+
+        return success(
+            res,
+            {
+                user: buildUserPayload(userInfo),
                 accessToken,
                 refreshToken
             },
@@ -372,6 +483,8 @@ module.exports = {
     testLogin,
     sendSmsCode,
     verifySmsCode,
+    register,
+    passwordLogin,
     refresh,
     logout,
     updateProfile,

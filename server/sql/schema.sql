@@ -199,6 +199,7 @@ CREATE TABLE `users` (
   `avatar` varchar(255) DEFAULT NULL COMMENT '用户头像地址',
   `phone` varchar(255) NOT NULL COMMENT '用户手机号',
   `phone_hash` char(64) DEFAULT NULL COMMENT '手机号HMAC-SHA256哈希(用于查重)',
+  `password_hash` varchar(255) DEFAULT NULL COMMENT '登录密码哈希（scrypt加盐）',
   PRIMARY KEY (`user_id`),
   UNIQUE KEY `uk_users_phone_hash` (`phone_hash`)
 ) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户表';
