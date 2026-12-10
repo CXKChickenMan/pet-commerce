@@ -12,9 +12,11 @@ certificate/
 logs/
 server/public/images/avatars/
 
-# 本地规划笔记（不提交到远程仓库）
+# 本地规划与面试笔记（不提交到远程仓库）
 plan.md
 plan_detail.md
+简历项目问答.md
 
-# 系统与编辑器文件
+# 系统与编辑器/编译缓存文件
 .DS_Store
+*.tsbuildinfo

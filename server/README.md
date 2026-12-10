@@ -125,7 +125,7 @@ npm start
 | | `GET /select/detail` | 否 | 获取商品详情图 |
 | **服务** | `GET /service/merchantService` | 否 | 获取商家服务项目列表 |
 | **购物车** | `GET /cart` | 是 | 获取当前用户购物车列表 |
-| | `GET /cart/spec` | 是 | 获取商品规格选项 |
+| | `GET /cart/spec` | 否 | 获取商品规格选项 |
 | | `POST /cart` | 是 | 加入购物车（服务端算价 + 按 `spec_ids` 合并同款） |
 | | `PUT /cart/:cart_id` | 是 | 修改购物车数量（`<= 0` 自动移除） |
 | | `DELETE /cart/:cart_id` | 是 | 删除购物车商品 |

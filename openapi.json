@@ -1,0 +1,1671 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "pet-commerce 宠物服务与电商 H5 平台 API",
+    "version": "1.0.0",
+    "description": "前后端分离的宠物本地服务与电商 H5 平台完整接口文档，可直接导入 Apifox、Postman、Swagger UI、YApi 查看与调试。\n\n### 通用规范\n1. **统一响应包装**：除微信支付回调外，所有接口均返回 `{ code, message, success, data }`。\n2. **JWT 双 Token 鉴权**：标记为需要鉴权的接口，必须在请求头携带 `Authorization: Bearer <accessToken>`；`accessToken` 有效期 15 分钟，过期返回 HTTP `401` 时需携带 `refreshToken` 调用 `POST /auth/refresh` 续期。\n3. **金额与核价规范**：所有涉及金额的加购、下单、支付接口均由服务端查库并使用 BigInt 精确核价，前端不得传入金额字段。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:3000",
+      "description": "本地后端 Express 直连地址"
+    },
+    {
+      "url": "http://localhost:5173/api",
+      "description": "前端 Vite 开发代理地址"
+    }
+  ],
+  "tags": [
+    { "name": "认证与用户", "description": "短信/密码登录、注册重置密码、双 Token 刷新与吊销、个人资料与头像上传" },
+    { "name": "首页与定位", "description": "首页轮播图与导航（Redis 缓存）、多城市商家检索与距离排序、高德地图代理" },
+    { "name": "精选商品", "description": "商品分类（Redis 缓存）、商品分页检索、商品详情轮播图" },
+    { "name": "商家服务", "description": "门店提供的具体服务项目及价格列表" },
+    { "name": "购物车", "description": "商品多规格查询（公开）及用户购物车增删改查" },
+    { "name": "收货地址", "description": "用户收货地址管理（事务切换默认地址）" },
+    { "name": "订单", "description": "事务防超卖下单、订单分页列表、订单详情、手动取消与库存回滚" },
+    { "name": "微信支付", "description": "微信 H5 支付 v3 预下单及微信服务器异步回调" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "登录成功返回的短期 accessToken（15 分钟有效）"
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "description": "统一失败响应结构",
+        "properties": {
+          "code": { "type": "integer", "description": "业务/HTTP 错误码（400 参数错误、401 未认证或令牌过期、404 资源不存在、409 状态冲突或库存不足、429 限流）", "example": 400 },
+          "success": { "type": "boolean", "description": "请求是否成功，失败时固定为 false", "example": false },
+          "message": { "type": "string", "description": "可读错误提示文案", "example": "请求参数校验失败" },
+          "data": { "nullable": true, "description": "失败时通常为 null", "example": null }
+        }
+      },
+      "Pagination": {
+        "type": "object",
+        "description": "统一分页元信息",
+        "properties": {
+          "currentPage": { "type": "integer", "description": "当前页码（从 1 开始）", "example": 1 },
+          "pageSize": { "type": "integer", "description": "每页返回条数", "example": 10 },
+          "total": { "type": "integer", "description": "满足条件的总记录数", "example": 28 },
+          "totalPages": { "type": "integer", "description": "总页数", "example": 3 }
+        }
+      },
+      "UserInfo": {
+        "type": "object",
+        "description": "返回给前端的脱敏用户信息（已隐藏 password_hash 与数据库密文）",
+        "properties": {
+          "user_id": { "type": "integer", "description": "用户主键 ID", "example": 1 },
+          "username": { "type": "string", "description": "用户显示名（与 nickname 保持一致，兼容旧字段）", "example": "铲屎官8000" },
+          "nickname": { "type": "string", "description": "用户昵称", "example": "铲屎官8000" },
+          "avatar": { "type": "string", "description": "头像路径或 URL", "example": "/images/avatars/avatar_1_1733800000.png" },
+          "phone": { "type": "string", "description": "解密后的 11 位手机号", "example": "13800138000" },
+          "hasPassword": { "type": "boolean", "description": "是否已设置登录密码（前端据此决定修改密码弹窗是否展示原密码框）", "example": true }
+        }
+      },
+      "LoginResult": {
+        "type": "object",
+        "description": "登录或注册成功返回的双 Token 与用户信息",
+        "properties": {
+          "accessToken": { "type": "string", "description": "短期访问令牌（JWT，15 分钟有效，用于日常接口鉴权）", "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.access..." },
+          "refreshToken": { "type": "string", "description": "长期刷新令牌（JWT，7 天有效，对应 jti 存入 Redis，用于 401 无感续期与退出吊销）", "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refresh..." },
+          "user": { "$ref": "#/components/schemas/UserInfo" }
+        }
+      },
+      "BannerItem": {
+        "type": "object",
+        "description": "首页轮播图项",
+        "properties": {
+          "url": { "type": "string", "description": "图片相对访问路径（开发环境走 /images 代理）", "example": "/images/banner/banner1.png" }
+        }
+      },
+      "PartItem": {
+        "type": "object",
+        "description": "首页服务分区导航图标项",
+        "properties": {
+          "title": { "type": "string", "description": "服务分类标题（点击后作为关键词跳商家列表）", "example": "宠物洗澡" },
+          "url": { "type": "string", "description": "图标访问路径", "example": "/images/part/洗澡.png" }
+        }
+      },
+      "MerchantItem": {
+        "type": "object",
+        "description": "宠物服务商家条目",
+        "properties": {
+          "merchant_id": { "type": "integer", "description": "商家主键 ID", "example": 101 },
+          "merchant_name": { "type": "string", "description": "商家门店名称", "example": "汪喵星球宠物生活馆（云龙万达店）" },
+          "city": { "type": "string", "description": "所属城市", "example": "徐州市" },
+          "pic": { "type": "string", "description": "门店封面图路径", "example": "/images/merchant/m1.jpg" },
+          "rating": { "type": "number", "description": "综合评分（0~5）", "example": 4.8 },
+          "address": { "type": "string", "description": "门店详细地址", "example": "江苏省徐州市云龙区和平大道58号" },
+          "lng": { "type": "number", "nullable": true, "description": "门店高德 GCJ-02 经度", "example": 117.2412 },
+          "lat": { "type": "number", "nullable": true, "description": "门店高德 GCJ-02 纬度", "example": 34.2218 },
+          "distance": { "type": "integer", "nullable": true, "description": "距用户当前位置的球面距离（单位：米；仅传入 lng/lat 时返回）", "example": 1350 },
+          "business_hours": { "type": "string", "description": "营业时间", "example": "09:00-21:00" },
+          "service": { "type": "string", "description": "提供的服务标签，英文逗号分隔", "example": "洗澡,美容,寄养,疫苗" },
+          "phone": { "type": "string", "description": "门店联系电话（前端用于 tel: 拨号）", "example": "13800138001" }
+        }
+      },
+      "OpenCityItem": {
+        "type": "object",
+        "description": "已开通服务的城市及商家数量",
+        "properties": {
+          "city": { "type": "string", "description": "城市名称", "example": "徐州市" },
+          "count": { "type": "integer", "description": "该城市下的合作商家总数", "example": 35 }
+        }
+      },
+      "RegeoResult": {
+        "type": "object",
+        "description": "高德逆地理编码及坐标系转换结果",
+        "properties": {
+          "city": { "type": "string", "description": "解析出的城市名（直辖市自动回退为省/直辖市名）", "example": "徐州市" },
+          "lng": { "type": "number", "description": "由浏览器 WGS-84 转换后的高德 GCJ-02 经度", "example": 117.2468 },
+          "lat": { "type": "number", "description": "由浏览器 WGS-84 转换后的高德 GCJ-02 纬度", "example": 34.2195 }
+        }
+      },
+      "AddressTip": {
+        "type": "object",
+        "description": "高德地点关键词联想条目",
+        "properties": {
+          "id": { "type": "string", "description": "高德 POI 唯一标识", "example": "B0206001A2" },
+          "name": { "type": "string", "description": "地点名称", "example": "徐州云龙万达广场" },
+          "district": { "type": "string", "description": "省市区文本", "example": "江苏省徐州市云龙区" },
+          "address": { "type": "string", "description": "街道门牌号", "example": "和平大道58号" },
+          "city": { "type": "string", "description": "提取出的所属城市名", "example": "徐州市" },
+          "lng": { "type": "number", "description": "高德 GCJ-02 经度", "example": 117.2415 },
+          "lat": { "type": "number", "description": "高德 GCJ-02 纬度", "example": 34.2219 }
+        }
+      },
+      "CategoryItem": {
+        "type": "object",
+        "description": "精选商品左侧分类项",
+        "properties": {
+          "id": { "type": "integer", "description": "分类主键 ID", "example": 1 },
+          "category_name": { "type": "string", "description": "分类名称", "example": "主粮" }
+        }
+      },
+      "ProductItem": {
+        "type": "object",
+        "description": "商品基础信息",
+        "properties": {
+          "id": { "type": "integer", "description": "商品主键 ID", "example": 1 },
+          "name": { "type": "string", "description": "商品名称", "example": "皇家全价成猫粮" },
+          "price": { "type": "number", "description": "商品基础售价（元）", "example": 99.9 },
+          "o_price": { "type": "number", "description": "商品划线原价（元）", "example": 129.9 },
+          "stock": { "type": "integer", "description": "当前剩余库存件数", "example": 50 },
+          "category_id": { "type": "integer", "description": "所属分类 ID", "example": 1 },
+          "main_pic": { "type": "string", "description": "商品主图路径", "example": "/images/products/p1.png" },
+          "desc": { "type": "string", "description": "商品简要描述", "example": "高蛋白无谷配方，呵护肠胃与毛发健康" }
+        }
+      },
+      "ProductDetailImage": {
+        "type": "object",
+        "description": "商品详情轮播图/长图项",
+        "properties": {
+          "id": { "type": "integer", "description": "图片记录 ID", "example": 10 },
+          "product_id": { "type": "integer", "description": "所属商品 ID", "example": 1 },
+          "img_url": { "type": "string", "description": "详情图片路径", "example": "/images/detail/p1_1.jpg" }
+        }
+      },
+      "MerchantServiceItem": {
+        "type": "object",
+        "description": "商家提供的具体宠物服务项",
+        "properties": {
+          "id": { "type": "integer", "description": "服务项主键 ID", "example": 5 },
+          "merchant_id": { "type": "integer", "description": "所属商家 ID", "example": 101 },
+          "service_name": { "type": "string", "description": "服务项目名称", "example": "小型犬精致洗护套餐" },
+          "service_price": { "type": "number", "description": "服务价格（元）", "example": 68 },
+          "service_unit": { "type": "string", "description": "计价单位", "example": "次" }
+        }
+      },
+      "SpecValueItem": {
+        "type": "object",
+        "description": "单个规格属性值及价格倍率",
+        "properties": {
+          "value_id": { "type": "integer", "description": "规格值主键 ID（加购和下单时填入 spec_ids）", "example": 4 },
+          "value": { "type": "string", "description": "规格值展示文案", "example": "5kg装" },
+          "multiple": { "type": "number", "description": "价格倍率（最终单价 = 基础价 × 所有选中规格值的倍率，前后端统一 BigInt 算价）", "example": 1.5 }
+        }
+      },
+      "SpecGroup": {
+        "type": "object",
+        "description": "商品规格属性分组（如重量、口味）",
+        "properties": {
+          "attr_id": { "type": "integer", "description": "规格属性组 ID", "example": 1 },
+          "attr_name": { "type": "string", "description": "规格属性名称", "example": "净含量" },
+          "values": {
+            "type": "array",
+            "description": "该属性组下可选的规格值列表",
+            "items": { "$ref": "#/components/schemas/SpecValueItem" }
+          }
+        }
+      },
+      "CartItem": {
+        "type": "object",
+        "description": "购物车商品条目",
+        "properties": {
+          "cart_id": { "type": "integer", "description": "购物车主键 ID", "example": 12 },
+          "product_id": { "type": "integer", "description": "商品 ID", "example": 1 },
+          "user_id": { "type": "integer", "description": "所属用户 ID", "example": 1 },
+          "name": { "type": "string", "description": "商品名称", "example": "皇家全价成猫粮" },
+          "price": { "type": "number", "description": "服务端根据规格算出的单价（元）", "example": 149.85 },
+          "count": { "type": "integer", "description": "购物车购买件数（1~99）", "example": 2 },
+          "main_pic": { "type": "string", "description": "商品主图路径", "example": "/images/products/p1.png" },
+          "spec": { "type": "string", "description": "已选规格文本（无规格商品为空字符串）", "example": "5kg装,鸡肉味" },
+          "spec_ids": { "type": "string", "description": "排序后的规格值 ID 逗号串（用于同款商品合并与下单核价）", "example": "2,4" }
+        }
+      },
+      "AddressItem": {
+        "type": "object",
+        "description": "用户收货地址条目",
+        "properties": {
+          "id": { "type": "integer", "description": "地址主键 ID", "example": 3 },
+          "user_id": { "type": "integer", "description": "所属用户 ID", "example": 1 },
+          "name": { "type": "string", "description": "收货人姓名", "example": "张三" },
+          "phone": { "type": "string", "description": "收货人 11 位手机号", "example": "13800138000" },
+          "province": { "type": "string", "description": "省份", "example": "江苏省" },
+          "city": { "type": "string", "description": "城市", "example": "南京市" },
+          "district": { "type": "string", "description": "区/县", "example": "鼓楼区" },
+          "detail": { "type": "string", "description": "街道门牌等详细地址", "example": "中山北路 100 号 3 栋 502" },
+          "is_default": { "type": "integer", "enum": [0, 1], "description": "是否默认地址（1 是，0 否）", "example": 1 }
+        }
+      },
+      "OrderItemRecord": {
+        "type": "object",
+        "description": "订单商品明细快照（下单时固化，不受后续商品改价/改名影响）",
+        "properties": {
+          "id": { "type": "integer", "description": "明细主键 ID", "example": 21 },
+          "order_id": { "type": "integer", "description": "所属订单主表 ID", "example": 9 },
+          "product_id": { "type": "integer", "description": "商品 ID", "example": 1 },
+          "product_name": { "type": "string", "description": "下单时商品名称快照", "example": "皇家全价成猫粮" },
+          "product_image": { "type": "string", "description": "下单时商品主图快照", "example": "/images/products/p1.png" },
+          "spec": { "type": "string", "description": "下单时规格文本快照", "example": "5kg装,鸡肉味" },
+          "spec_ids": { "type": "string", "description": "下单时规格值 ID 快照", "example": "2,4" },
+          "unit_price": { "type": "number", "description": "服务端核定单价（元）", "example": 149.85 },
+          "quantity": { "type": "integer", "description": "购买件数", "example": 2 },
+          "subtotal": { "type": "number", "description": "该行商品小计金额（元）", "example": 299.7 }
+        }
+      },
+      "OrderRecord": {
+        "type": "object",
+        "description": "订单主记录（含收货地址快照与商品明细）",
+        "properties": {
+          "id": { "type": "integer", "description": "订单主键 ID", "example": 9 },
+          "order_no": { "type": "string", "description": "全局唯一业务订单号（ORD + 14位时间戳 + 6位随机数）", "example": "ORD20261210180000123456" },
+          "user_id": { "type": "integer", "description": "下单用户 ID", "example": 1 },
+          "total_amount": { "type": "number", "description": "服务端核定实付总金额（元）", "example": 299.7 },
+          "status": { "type": "string", "enum": ["PENDING", "PAID", "CANCELLED", "CLOSED"], "description": "订单状态：PENDING 待支付 / PAID 已支付 / CANCELLED 已取消 / CLOSED 超时关闭", "example": "PENDING" },
+          "pay_provider": { "type": "string", "nullable": true, "description": "支付渠道（支付成功后写入 wechat）", "example": "wechat" },
+          "transaction_id": { "type": "string", "nullable": true, "description": "微信支付交易流水号", "example": "4200002156202612101234567890" },
+          "receiver_name": { "type": "string", "description": "收货人姓名快照", "example": "张三" },
+          "receiver_phone": { "type": "string", "description": "收货人电话快照", "example": "13800138000" },
+          "receiver_address": { "type": "string", "description": "省市区+详细地址完整快照", "example": "江苏省南京市鼓楼区中山北路 100 号 3 栋 502" },
+          "expires_at": { "type": "string", "format": "date-time", "description": "待支付超时截止时间（下单后 15 分钟）", "example": "2026-12-10T10:15:00.000Z" },
+          "paid_at": { "type": "string", "format": "date-time", "nullable": true, "description": "支付成功时间", "example": null },
+          "closed_at": { "type": "string", "format": "date-time", "nullable": true, "description": "取消或超时关闭时间", "example": null },
+          "created_at": { "type": "string", "format": "date-time", "description": "创建时间", "example": "2026-12-10T10:00:00.000Z" },
+          "items": {
+            "type": "array",
+            "description": "订单包含的商品明细快照列表",
+            "items": { "$ref": "#/components/schemas/OrderItemRecord" }
+          }
+        }
+      },
+      "CreateOrderResult": {
+        "type": "object",
+        "description": "创建订单成功返回摘要",
+        "properties": {
+          "order_id": { "type": "integer", "description": "订单主键 ID", "example": 9 },
+          "order_no": { "type": "string", "description": "唯一业务订单号（用于跳详情页和发起支付）", "example": "ORD20261210180000123456" },
+          "total_amount": { "type": "number", "description": "服务端核定总金额（元）", "example": 299.7 },
+          "status": { "type": "string", "description": "初始订单状态，固定为 PENDING", "example": "PENDING" },
+          "items": {
+            "type": "array",
+            "description": "已生成的商品明细快照",
+            "items": { "$ref": "#/components/schemas/OrderItemRecord" }
+          }
+        }
+      },
+      "CreatePaymentResult": {
+        "type": "object",
+        "description": "微信 H5 预支付下单结果",
+        "properties": {
+          "order_no": { "type": "string", "description": "商户订单号", "example": "ORD20261210180000123456" },
+          "h5_url": { "type": "string", "description": "微信 H5 支付跳转链接（前端直接 window.location.href 跳转拉起微信支付）", "example": "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=wx101800...&package=123456" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/auth/sendSmsCode": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "发送手机短信验证码",
+        "description": "基于 Redis 实现 60 秒原子冷却锁（SET NX EX）、单手机号每日最多 10 次上限、IP 维度每分钟 5 次限流；验证码有效期 5 分钟。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["phone"],
+                "properties": {
+                  "phone": { "type": "string", "description": "11 位中国大陆手机号（^1[3-9]\\d{9}$）", "example": "13800138000" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "验证码发送成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "验证码发送成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "phone": { "type": "string", "description": "接收验证码的手机号", "example": "13800138000" },
+                        "expiresIn": { "type": "integer", "description": "验证码有效期（秒）", "example": 300 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "触发 60 秒冷却、每日 10 次上限或 IP 限流",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/auth/verifySmsCode": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "短信验证码快捷登录",
+        "description": "校验 Redis 中 6 位验证码（连续输错 5 次立即作废，校验通过原子删除防并发复用）；未注册手机号自动建号，返回双 Token 与用户信息。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["phone", "code"],
+                "properties": {
+                  "phone": { "type": "string", "description": "11 位手机号", "example": "13800138000" },
+                  "code": { "type": "string", "description": "6 位数字短信验证码", "example": "482910" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登录成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "登录成功" },
+                    "data": { "$ref": "#/components/schemas/LoginResult" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "验证码错误、已过期或连续输错 5 次失效",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "手机号 + 短信验证码注册或重置密码",
+        "description": "先校验并消费 6 位短信验证码，对密码使用 crypto.scrypt 随机加盐哈希后写入数据库；新手机号注册建号，老手机号直接重置密码，均返回双 Token。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["phone", "code", "password"],
+                "properties": {
+                  "phone": { "type": "string", "description": "11 位手机号", "example": "13800138000" },
+                  "code": { "type": "string", "description": "6 位数字短信验证码", "example": "482910" },
+                  "password": { "type": "string", "minLength": 6, "maxLength": 20, "description": "6-20 位登录密码", "example": "pet2026" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "注册或重置密码成功并自动登录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "注册成功" },
+                    "data": { "$ref": "#/components/schemas/LoginResult" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/password-login": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "手机号 + 密码登录",
+        "description": "通过手机号 HMAC-SHA256 指纹查询用户，使用 scrypt + timingSafeEqual 校验密码后签发双 Token。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["phone", "password"],
+                "properties": {
+                  "phone": { "type": "string", "description": "11 位手机号", "example": "13800138000" },
+                  "password": { "type": "string", "minLength": 6, "maxLength": 20, "description": "6-20 位登录密码", "example": "pet2026" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "密码登录成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "登录成功" },
+                    "data": { "$ref": "#/components/schemas/LoginResult" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "手机号或密码错误 / 账号尚未设置密码",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/auth/refresh": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "使用 refreshToken 无感刷新 accessToken",
+        "description": "校验 refreshToken 签名、type === 'refresh' 及 Redis 中对应的 jti 是否仍有效，通过后签发新的 15 分钟 accessToken。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["refreshToken"],
+                "properties": {
+                  "refreshToken": { "type": "string", "description": "登录时保存的长期刷新令牌", "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refresh..." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "刷新成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "刷新成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "accessToken": { "type": "string", "description": "新签发的 15 分钟访问令牌", "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.newAccess..." }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "refreshToken 无效、已过期或已在 Redis 中被吊销",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "退出登录（吊销 Redis 中的 refreshToken）",
+        "description": "解析 refreshToken 的 jti 并从 Redis 删除 `auth:refresh:{jti}`，使该刷新令牌立即失效。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["refreshToken"],
+                "properties": {
+                  "refreshToken": { "type": "string", "description": "当前会话的 refreshToken", "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refresh..." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "退出成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "退出登录成功" },
+                    "data": { "nullable": true, "example": null }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/test-login": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "本地开发测试登录（生产环境禁用）",
+        "description": "仅在非 production 环境下可用，无需短信验证码，直接按 user_id 签发真实 JWT 双 Token。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "user_id": { "type": "integer", "default": 1, "description": "要模拟登录的测试用户 ID", "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "测试登录成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "测试登录成功" },
+                    "data": { "$ref": "#/components/schemas/LoginResult" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/profile": {
+      "put": {
+        "tags": ["认证与用户"],
+        "summary": "更新当前用户昵称与头像",
+        "description": "nickname 与 avatar 至少传一项；返回更新后的完整脱敏用户对象。",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "minProperties": 1,
+                "properties": {
+                  "nickname": { "type": "string", "minLength": 1, "maxLength": 30, "description": "新昵称（1-30 字符）", "example": "爱猫小陈" },
+                  "avatar": { "type": "string", "minLength": 1, "maxLength": 255, "description": "新头像路径（默认头像或 /auth/avatar 上传返回的 URL）", "example": "/images/avatars/avatar_1_1733800000.png" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "修改资料成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "修改资料成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "user": { "$ref": "#/components/schemas/UserInfo" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/password": {
+      "put": {
+        "tags": ["认证与用户"],
+        "summary": "已登录用户设置或修改登录密码",
+        "description": "若账号尚未设置密码（hasPassword === false），直接传 password 与 confirmPassword；若已设置密码，必须额外传 oldPassword 校验原密码。",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["password", "confirmPassword"],
+                "properties": {
+                  "oldPassword": { "type": "string", "minLength": 6, "maxLength": 20, "description": "原登录密码（已有密码时必传）", "example": "oldPass123" },
+                  "password": { "type": "string", "minLength": 6, "maxLength": 20, "description": "6-20 位新密码", "example": "newPass456" },
+                  "confirmPassword": { "type": "string", "minLength": 6, "maxLength": 20, "description": "再次确认新密码，必须与 password 一致", "example": "newPass456" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "设置或修改成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "登录密码修改成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "hasPassword": { "type": "boolean", "description": "固定返回 true，前端可同步更新本地 user 缓存", "example": true }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/avatar": {
+      "post": {
+        "tags": ["认证与用户"],
+        "summary": "上传个人头像图片（Base64 DataURL）",
+        "description": "限制图片解码后最大 2MB，校验文件头魔数（Magic Bytes）确认为真实 PNG/JPG/WEBP/GIF 后落盘至 `public/images/avatars/`，返回可访问 URL（需再调用 `PUT /auth/profile` 保存到数据库）。",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["dataUrl"],
+                "properties": {
+                  "dataUrl": { "type": "string", "description": "Base64 DataURL 图片字符串（支持 png/jpeg/jpg/webp/gif）", "example": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA..." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "上传成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "上传成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "url": { "type": "string", "description": "新上传头像的静态访问路径", "example": "/images/avatars/avatar_1_1733800000_a1b2c3d4.png" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/home/banner": {
+      "get": {
+        "tags": ["首页与定位"],
+        "summary": "获取首页轮播图列表",
+        "description": "接入 Redis 旁路缓存（TTL 10 分钟），Redis 异常时自动降级读取磁盘静态图片。",
+        "responses": {
+          "200": {
+            "description": "获取成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取图片成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "banner": { "type": "array", "description": "轮播图数组", "items": { "$ref": "#/components/schemas/BannerItem" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/home/part": {
+      "get": {
+        "tags": ["首页与定位"],
+        "summary": "获取首页服务分区导航图标",
+        "description": "接入 Redis 旁路缓存（TTL 10 分钟），缓存异常自动降级。",
+        "responses": {
+          "200": {
+            "description": "获取成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取图片成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "part": { "type": "array", "description": "横向导航分区图标列表", "items": { "$ref": "#/components/schemas/PartItem" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/home/merchants": {
+      "get": {
+        "tags": ["首页与定位"],
+        "summary": "分页检索商家列表（支持多条件筛选与地理距离排序）",
+        "description": "支持按城市前缀、店名、服务关键词筛选；传入 lng 和 lat 时，服务端使用 MySQL `ST_Distance_Sphere` 计算球面距离（米）并支持按 distance 排序。",
+        "parameters": [
+          { "name": "page", "in": "query", "description": "页码（从 1 开始）", "schema": { "type": "integer", "default": 1, "example": 1 } },
+          { "name": "city", "in": "query", "description": "城市筛选（兼容“徐州”与“徐州市”，不传或传“全部”则查全国）", "schema": { "type": "string", "example": "徐州市" } },
+          { "name": "keywords", "in": "query", "description": "服务分类标签筛选（如 寄养、洗澡、美容）", "schema": { "type": "string", "example": "寄养" } },
+          { "name": "merchantName", "in": "query", "description": "搜索关键词（同时模糊匹配商家名和服务标签）", "schema": { "type": "string", "example": "星球" } },
+          { "name": "sortBy", "in": "query", "description": "排序方式：rating 评分降序 / rating_asc 评分升序 / distance 距离由近到远（需传 lng/lat）", "schema": { "type": "string", "enum": ["rating", "rating_asc", "distance"], "example": "distance" } },
+          { "name": "lng", "in": "query", "description": "用户当前高德 GCJ-02 经度", "schema": { "type": "number", "example": 117.2412 } },
+          { "name": "lat", "in": "query", "description": "用户当前高德 GCJ-02 纬度", "schema": { "type": "number", "example": 34.2218 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "查询商家列表成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "查询商家列表成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "list": { "type": "array", "description": "当前页商家数组", "items": { "$ref": "#/components/schemas/MerchantItem" } },
+                        "pagination": { "$ref": "#/components/schemas/Pagination" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/home/cities": {
+      "get": {
+        "tags": ["首页与定位"],
+        "summary": "获取已开通服务城市及各城商家数量",
+        "description": "按商家数降序返回数据库中已入驻的城市统计，用于城市选择弹窗展示。",
+        "responses": {
+          "200": {
+            "description": "获取城市列表成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取城市列表成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "cities": { "type": "array", "description": "已开通城市列表", "items": { "$ref": "#/components/schemas/OpenCityItem" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/home/regeo": {
+      "get": {
+        "tags": ["首页与定位"],
+        "summary": "高德逆地理编码代理（WGS-84 转 GCJ-02）",
+        "description": "接收浏览器 geolocation 返回的 WGS-84 经纬度，服务端先转为国内 GCJ-02 坐标系消除偏移，再用服务端隐藏的高德 Key 解析所属城市。",
+        "parameters": [
+          { "name": "lng", "in": "query", "required": true, "description": "浏览器原生 WGS-84 经度", "schema": { "type": "number", "example": 117.2356 } },
+          { "name": "lat", "in": "query", "required": true, "description": "浏览器原生 WGS-84 纬度", "schema": { "type": "number", "example": 34.2201 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "逆地理编码成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "逆地理编码成功" },
+                    "data": { "$ref": "#/components/schemas/RegeoResult" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/home/tips": {
+      "get": {
+        "tags": ["首页与定位"],
+        "summary": "高德地点关键词联想代理",
+        "description": "由服务端代理调用高德输入提示 POI 接口，过滤掉无坐标条目并返回标准地点列表（GCJ-02 坐标）。",
+        "parameters": [
+          { "name": "keywords", "in": "query", "required": true, "description": "用户输入的地点关键词（前端做 300ms 防抖）", "schema": { "type": "string", "example": "云龙万达" } },
+          { "name": "city", "in": "query", "description": "优先限定城市（可选）", "schema": { "type": "string", "example": "徐州市" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "获取地址联想成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取地址联想成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "tips": { "type": "array", "description": "匹配的地点联想数组", "items": { "$ref": "#/components/schemas/AddressTip" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/select/category": {
+      "get": {
+        "tags": ["精选商品"],
+        "summary": "获取商品分类列表",
+        "description": "接入 Redis 旁路缓存（TTL 10 分钟），异常自动降级直查 MySQL。",
+        "responses": {
+          "200": {
+            "description": "获取商品分类成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取商品分类成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "category": { "type": "array", "description": "商品分类数组", "items": { "$ref": "#/components/schemas/CategoryItem" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/select/products": {
+      "get": {
+        "tags": ["精选商品"],
+        "summary": "分页获取精选商品列表",
+        "description": "传 keyword 时按商品名称/描述全库搜索；未传 keyword 时按 category_id 筛选对应分类下的商品。",
+        "parameters": [
+          { "name": "page", "in": "query", "description": "页码（从 1 开始）", "schema": { "type": "integer", "default": 1, "example": 1 } },
+          { "name": "pageSize", "in": "query", "description": "每页条数", "schema": { "type": "integer", "default": 10, "example": 10 } },
+          { "name": "category_id", "in": "query", "description": "商品分类 ID（未传 keyword 时生效）", "schema": { "type": "integer", "example": 1 } },
+          { "name": "keyword", "in": "query", "description": "商品搜索关键词（优先级高于 category_id）", "schema": { "type": "string", "example": "猫粮" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "获取商品列表成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取商品列表成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "products": { "type": "array", "description": "当前页商品数组", "items": { "$ref": "#/components/schemas/ProductItem" } },
+                        "pagination": { "$ref": "#/components/schemas/Pagination" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/select/detail": {
+      "get": {
+        "tags": ["精选商品"],
+        "summary": "获取商品详情轮播图与长图",
+        "description": "按 product_id 查询商品详情图片列表；若该商品暂未录入详情图，自动兜底返回 1 号商品详情图。",
+        "parameters": [
+          { "name": "product_id", "in": "query", "required": true, "description": "商品 ID", "schema": { "type": "integer", "example": 1 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "获取商品详情图成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取商品详情图成功" },
+                    "data": { "type": "array", "description": "商品详情图片数组", "items": { "$ref": "#/components/schemas/ProductDetailImage" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/service/merchantService": {
+      "get": {
+        "tags": ["商家服务"],
+        "summary": "获取指定商家的服务项目列表",
+        "parameters": [
+          { "name": "merchant_id", "in": "query", "required": true, "description": "商家主键 ID", "schema": { "type": "integer", "example": 101 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "获取商家服务列表成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取商家服务列表成功" },
+                    "data": { "type": "array", "description": "商家服务项目数组", "items": { "$ref": "#/components/schemas/MerchantServiceItem" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cart/spec": {
+      "get": {
+        "tags": ["购物车"],
+        "summary": "获取商品多规格属性组（公开免鉴权）",
+        "description": "联表查询 spec_attribute 与 spec_value 并按 attr_id 分组返回；无规格商品返回空数组 `[]`。",
+        "parameters": [
+          { "name": "product_id", "in": "query", "required": true, "description": "商品 ID", "schema": { "type": "integer", "example": 1 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "获取商品规格成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取商品规格成功" },
+                    "data": { "type": "array", "description": "规格分组数组", "items": { "$ref": "#/components/schemas/SpecGroup" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cart": {
+      "get": {
+        "tags": ["购物车"],
+        "summary": "获取当前用户购物车列表",
+        "description": "服务端从 JWT 解析 user_id，返回当前登录用户的全部购物车记录。",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "获取用户购物车成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取用户购物车成功" },
+                    "data": { "type": "array", "description": "购物车商品数组", "items": { "$ref": "#/components/schemas/CartItem" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["购物车"],
+        "summary": "商品加入购物车（服务端核价 + 同规格合并）",
+        "description": "仅接收 product_id、spec_ids、count；服务端查库校验规格完整性并用 BigInt 算出真实单价，若该用户购物车已有同款同规格商品则直接累加 count。",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["product_id", "count"],
+                "properties": {
+                  "product_id": { "type": "integer", "description": "商品 ID", "example": 1 },
+                  "spec_ids": { "type": "array", "items": { "type": "integer" }, "description": "选中的规格值 value_id 数组（无规格商品传 []）", "example": [2, 4] },
+                  "count": { "type": "integer", "minimum": 1, "maximum": 99, "description": "加入件数（1~99）", "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "加入购物车成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "加入购物车成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "price": { "type": "number", "description": "服务端核定单价（元）", "example": 149.85 },
+                        "spec": { "type": "string", "description": "规范化后的规格文案", "example": "5kg装,鸡肉味" },
+                        "spec_ids": { "type": "string", "description": "排序规范化后的规格 ID 串", "example": "2,4" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cart/{cart_id}": {
+      "put": {
+        "tags": ["购物车"],
+        "summary": "修改购物车商品数量",
+        "description": "更新指定购物车条目的件数（若传入 count <= 0 则直接从购物车移除）；仅允许操作本人记录。",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "cart_id", "in": "path", "required": true, "description": "购物车主键 ID", "schema": { "type": "integer", "example": 12 } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["count"],
+                "properties": {
+                  "count": { "type": "integer", "minimum": 0, "maximum": 99, "description": "修改后的目标件数（1~99；<=0 自动删除）", "example": 3 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "修改成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "修改商品数量成功" },
+                    "data": { "nullable": true, "example": null }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["购物车"],
+        "summary": "删除购物车商品",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "cart_id", "in": "path", "required": true, "description": "购物车主键 ID", "schema": { "type": "integer", "example": 12 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "删除商品成功" },
+                    "data": { "nullable": true, "example": null }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/address": {
+      "get": {
+        "tags": ["收货地址"],
+        "summary": "获取当前用户收货地址列表",
+        "description": "默认地址（is_default = 1）自动排在最前，其余按 ID 倒序返回。",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "获取地址列表成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取地址列表成功" },
+                    "data": { "type": "array", "description": "收货地址数组", "items": { "$ref": "#/components/schemas/AddressItem" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["收货地址"],
+        "summary": "新增收货地址",
+        "description": "在 MySQL 事务中执行：若 is_default = 1，自动先把该用户原有默认地址置为 0 再插入新地址。",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "phone", "province", "city", "district", "detail"],
+                "properties": {
+                  "name": { "type": "string", "description": "收货人姓名", "example": "张三" },
+                  "phone": { "type": "string", "description": "11 位收货手机号", "example": "13800138000" },
+                  "province": { "type": "string", "description": "省份", "example": "江苏省" },
+                  "city": { "type": "string", "description": "城市", "example": "南京市" },
+                  "district": { "type": "string", "description": "区/县", "example": "鼓楼区" },
+                  "detail": { "type": "string", "description": "详细街道门牌号", "example": "中山北路 100 号 3 栋 502" },
+                  "is_default": { "type": "integer", "enum": [0, 1], "default": 0, "description": "是否设为默认地址（1 是，0 否）", "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "新增地址成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "新增地址成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "integer", "description": "新建地址主键 ID", "example": 3 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/address/{id}": {
+      "put": {
+        "tags": ["收货地址"],
+        "summary": "修改收货地址",
+        "description": "事务内支持同时切换默认地址，仅允许修改当前登录用户的地址。",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "收货地址主键 ID", "schema": { "type": "integer", "example": 3 } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "phone", "province", "city", "district", "detail"],
+                "properties": {
+                  "name": { "type": "string", "description": "收货人姓名", "example": "张三" },
+                  "phone": { "type": "string", "description": "11 位手机号", "example": "13800138000" },
+                  "province": { "type": "string", "description": "省份", "example": "江苏省" },
+                  "city": { "type": "string", "description": "城市", "example": "南京市" },
+                  "district": { "type": "string", "description": "区/县", "example": "鼓楼区" },
+                  "detail": { "type": "string", "description": "详细地址", "example": "中山北路 100 号 5 栋 201" },
+                  "is_default": { "type": "integer", "enum": [0, 1], "description": "是否默认地址（1 是，0 否）", "example": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "修改地址成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "修改地址成功" },
+                    "data": { "nullable": true, "example": null }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["收货地址"],
+        "summary": "删除收货地址",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "收货地址主键 ID", "schema": { "type": "integer", "example": 3 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "删除地址成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "删除地址成功" },
+                    "data": { "nullable": true, "example": null }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/order": {
+      "post": {
+        "tags": ["订单"],
+        "summary": "创建订单（事务防超卖 + 服务端核价）",
+        "description": "支持**购物车结算（传 `cart_ids`）**与**立即购买（传 `item`）**两种模式（二选一，不可同传）。\n\n后端在单一 MySQL 事务内依次执行：① 校验地址归属并拍快照；② 服务端 BigInt 统一核价；③ 按 `product_id ASC` 排序原子扣库存（`WHERE stock >= ?` 防超卖与死锁）；④ 写入 15 分钟过期的 `PENDING` 订单与明细快照；⑤ 购物车模式原子删除购物车项并校验删行数防并发重复结算。",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["address_id"],
+                "properties": {
+                  "address_id": { "type": "integer", "description": "收货地址主键 ID", "example": 3 },
+                  "cart_ids": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "description": "【购物车结算模式】勾选的 cart_id 数组（与 item 二选一）",
+                    "example": [12, 13]
+                  },
+                  "item": {
+                    "type": "object",
+                    "description": "【立即购买模式】单个商品对象（与 cart_ids 二选一）",
+                    "required": ["product_id", "quantity"],
+                    "properties": {
+                      "product_id": { "type": "integer", "description": "商品 ID", "example": 1 },
+                      "spec_ids": { "type": "array", "items": { "type": "integer" }, "description": "选中的规格值 ID 数组（无规格传 []）", "example": [2, 4] },
+                      "quantity": { "type": "integer", "minimum": 1, "maximum": 99, "description": "购买件数（1~99）", "example": 2 }
+                    }
+                  }
+                }
+              },
+              "examples": {
+                "购物车结算下单": {
+                  "value": {
+                    "address_id": 3,
+                    "cart_ids": [12, 13]
+                  }
+                },
+                "商品详情立即购买": {
+                  "value": {
+                    "address_id": 3,
+                    "item": {
+                      "product_id": 1,
+                      "spec_ids": [2, 4],
+                      "quantity": 2
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "下单成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 201 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "下单成功" },
+                    "data": { "$ref": "#/components/schemas/CreateOrderResult" }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "商品库存不足或购物车商品已被并发结算",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "get": {
+        "tags": ["订单"],
+        "summary": "分页获取我的订单列表",
+        "description": "支持按订单状态筛选，并一次性批量附带每笔订单的 items 商品明细（避免 N+1 查询）。",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "page", "in": "query", "description": "页码（从 1 开始）", "schema": { "type": "integer", "default": 1, "example": 1 } },
+          { "name": "pageSize", "in": "query", "description": "每页条数（1~50）", "schema": { "type": "integer", "default": 10, "example": 10 } },
+          { "name": "status", "in": "query", "description": "订单状态筛选（不传则查全部）：PENDING 待支付 / PAID 已支付 / CANCELLED 已取消 / CLOSED 已关闭", "schema": { "type": "string", "enum": ["PENDING", "PAID", "CANCELLED", "CLOSED"], "example": "PENDING" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "获取订单列表成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取订单列表成功" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "list": { "type": "array", "description": "当前页订单记录（含 items 明细）", "items": { "$ref": "#/components/schemas/OrderRecord" } },
+                        "pagination": { "$ref": "#/components/schemas/Pagination" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/order/{order_no}": {
+      "get": {
+        "tags": ["订单"],
+        "summary": "获取单笔订单详情（含商品明细）",
+        "description": "按 order_no + user_id 查询本人订单详情，前端用于展示快照信息、倒计时归零自动同步与支付返回状态刷新。",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "order_no", "in": "path", "required": true, "description": "唯一业务订单号", "schema": { "type": "string", "example": "ORD20261210180000123456" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "获取订单详情成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "获取订单详情成功" },
+                    "data": { "$ref": "#/components/schemas/OrderRecord" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订单不存在或无权访问",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/order/{order_no}/cancel": {
+      "put": {
+        "tags": ["订单"],
+        "summary": "手动取消待支付订单（回滚库存）",
+        "description": "在 MySQL 事务中使用条件更新（`WHERE status = 'PENDING'`）将订单改为 `CANCELLED` 防止并发重复退库，并按 `product_id ASC` 顺序恢复商品库存。",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "order_no", "in": "path", "required": true, "description": "唯一业务订单号", "schema": { "type": "string", "example": "ORD20261210180000123456" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "取消成功并已回滚库存",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "订单已取消" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "order_no": { "type": "string", "description": "已取消的订单号", "example": "ORD20261210180000123456" },
+                        "status": { "type": "string", "description": "更新后的状态，固定为 CANCELLED", "example": "CANCELLED" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "订单已不是 PENDING 状态，不可取消",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/payment/create": {
+      "post": {
+        "tags": ["微信支付"],
+        "summary": "发起微信 H5 支付 v3 预下单",
+        "description": "仅接收 `order_no`；服务端核验订单归属、状态为 `PENDING` 且未超过 `expires_at`，直接取数据库真实金额并同步传递 `time_expire` 调起微信 H5 下单，返回 `h5_url`。",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["order_no"],
+                "properties": {
+                  "order_no": { "type": "string", "description": "待支付的业务订单号", "example": "ORD20261210180000123456" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "预支付创建成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 200 },
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "预支付创建成功" },
+                    "data": { "$ref": "#/components/schemas/CreatePaymentResult" }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "订单已支付、已取消或已超时过期",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/payment/callback": {
+      "post": {
+        "tags": ["微信支付"],
+        "summary": "微信支付 v3 异步回调（由微信服务器调用）",
+        "description": "不走 JWT 鉴权；处理流程：① 用原始请求体 `req.rawBody` 校验微信支付平台签名；② AEAD_AES_256_GCM 解密 resource；③ 核对 `appid`、`mchid` 与实付金额（分）；④ 使用 `WHERE order_no = ? AND status = 'PENDING'` 条件更新实现幂等落库。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "微信支付 v3 推送的加密通知载荷",
+                "properties": {
+                  "id": { "type": "string", "description": "微信通知唯一 ID", "example": "EV-202612101805000001" },
+                  "event_type": { "type": "string", "description": "通知事件类型（支付成功为 TRANSACTION.SUCCESS）", "example": "TRANSACTION.SUCCESS" },
+                  "resource": {
+                    "type": "object",
+                    "description": "AEAD_AES_256_GCM 加密后的订单支付结果密文",
+                    "properties": {
+                      "algorithm": { "type": "string", "example": "AEAD_AES_256_GCM" },
+                      "ciphertext": { "type": "string", "description": "Base64 密文" },
+                      "associated_data": { "type": "string", "example": "transaction" },
+                      "nonce": { "type": "string", "description": "加密随机串" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "验签解密并幂等处理成功（告知微信停止重试）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "string", "example": "SUCCESS" },
+                    "message": { "type": "string", "example": "成功" }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "微信签名校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "string", "example": "FAIL" },
+                    "message": { "type": "string", "example": "签名校验失败" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

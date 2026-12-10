@@ -1,26 +1,21 @@
 const BizError = require('../utils/BizError')
 
 /**
- * 将十进制数或字符串按固定小数位转为整数 BigInt，消除二进制浮点舍入误差
+ * 将金额或倍率乘以 100 并四舍五入取整，消除二进制浮点毛刺
  */
-const toScaledBigInt = (val, scale) => {
-    const str = String(val ?? '0').trim()
-    const match = str.match(/^(-)?(\d+)(?:\.(\d+))?$/)
-    if (!match) return 0n
-    const sign = match[1] ? -1n : 1n
-    const intPart = match[2]
-    const fracPart = (match[3] || '').padEnd(scale, '0').slice(0, scale)
-    return sign * BigInt(intPart + fracPart)
+const toScaledInt = (val) => {
+    const num = Number(val ?? 0)
+    return Number.isFinite(num) ? Math.round(num * 100) : 0
 }
 
 /**
- * 精确计算基础单价与多个倍率的十进制半入四舍五入整数分值
+ * 精确计算基础单价与多个倍率的四舍五入整数分值（与前端 ProductSpecPopup 对齐）
  */
 const calculateSpecUnitPriceCents = (basePrice, multiples = []) => {
-    let numerator = toScaledBigInt(basePrice, 2)
+    let numerator = BigInt(toScaledInt(basePrice))
     let denominator = 1n
     for (const m of multiples) {
-        numerator *= toScaledBigInt(m ?? 1, 2)
+        numerator *= BigInt(toScaledInt(m ?? 1))
         denominator *= 100n
     }
     return Number((numerator * 2n + denominator) / (2n * denominator))
